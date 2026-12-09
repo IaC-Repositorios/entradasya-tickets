@@ -13,3 +13,4 @@ tests/
 *-report.json
 sbom-*.json
 trivy-*.json
+.semgrepignore

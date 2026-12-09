@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -26,7 +26,7 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/repo" \
+            -v "${GITHUB_WORKSPACE}:/repo" \
             ghcr.io/gitleaks/gitleaks:latest \
             git /repo --report-format json --report-path /repo/gitleaks-report.json --exit-code 1
 
@@ -35,17 +35,17 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/src" \
+            -v "${GITHUB_WORKSPACE}:/src" \
             -w /src \
             semgrep/semgrep:latest \
-            semgrep scan --config auto --metrics=off --json --output semgrep-report.json --error .
+            semgrep scan --config auto --json --output semgrep-report.json --error .
 
       - name: Trivy Repo (Vulns & Secrets)
         id: trivy_repo
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
             ghcr.io/aquasecurity/trivy:latest \
             fs --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output trivy-repo.json .
@@ -55,14 +55,14 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
             ghcr.io/google/osv-scanner:latest \
             scan source --format json --output-file osv-report.json -r .
 
       - name: Upload Gate 1 Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-1-reports
           if-no-files-found: warn
@@ -88,14 +88,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Hadolint (Dockerfile Linter)
         id: hadolint
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
             ghcr.io/hadolint/hadolint:latest \
             hadolint --failure-threshold error -f json Dockerfile > hadolint-report.json
@@ -105,7 +105,7 @@ jobs:
         continue-on-error: true
         run: |
           docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
             ghcr.io/aquasecurity/trivy:latest \
             config --severity HIGH,CRITICAL --exit-code 1 --format json --output trivy-config.json .
@@ -119,7 +119,7 @@ jobs:
 
       - name: Upload Gate 2 Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-2-reports
           if-no-files-found: warn
@@ -143,17 +143,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build Docker Image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          IMAGE_TAG="${{ secrets.DOCKERHUB_USERNAME }}/entradasya-tickets:sha-${{ github.sha }}"
+          IMAGE_TAG="${DOCKERHUB_USERNAME}/entradasya-tickets:sha-${GITHUB_SHA}"
           echo "IMAGE_TAG=${IMAGE_TAG}" >> "$GITHUB_ENV"
           docker build -t "${IMAGE_TAG}" .
 
@@ -163,7 +165,7 @@ jobs:
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             ghcr.io/aquasecurity/trivy:latest \
             image --severity HIGH,CRITICAL --exit-code 1 --format json --output /workspace/trivy-image.json "${IMAGE_TAG}"
 
@@ -182,7 +184,7 @@ jobs:
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${{ github.workspace }}:/workspace" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
             anchore/syft:latest \
             "${IMAGE_TAG}" -o cyclonedx-json=/workspace/sbom-cyclonedx.json
 
@@ -193,7 +195,7 @@ jobs:
 
       - name: Upload Gate 3-4 Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-3-4-reports
           if-no-files-found: warn
@@ -219,23 +221,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and Push Image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          IMAGE_BASE="${{ secrets.DOCKERHUB_USERNAME }}/entradasya-tickets"
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          IMAGE_BASE="${DOCKERHUB_USERNAME}/entradasya-tickets"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             BRANCH_TAG="latest"
           else
             BRANCH_TAG="develop"
           fi
-          SHA_TAG="sha-${{ github.sha }}"
+          SHA_TAG="sha-${GITHUB_SHA}"
           docker build -t "${IMAGE_BASE}:${BRANCH_TAG}" -t "${IMAGE_BASE}:${SHA_TAG}" .
           docker push "${IMAGE_BASE}:${BRANCH_TAG}"
           docker push "${IMAGE_BASE}:${SHA_TAG}"
@@ -243,7 +247,7 @@ jobs:
           echo "IMAGE_DIGEST=${IMAGE_DIGEST}" >> "$GITHUB_ENV"
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Sign Image with Cosign
         env:
@@ -258,7 +262,7 @@ jobs:
 
       - name: Upload Cosign Verification Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-5-cosign-verify
           if-no-files-found: warn
