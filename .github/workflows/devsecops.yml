@@ -28,7 +28,7 @@ jobs:
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/repo" \
             ghcr.io/gitleaks/gitleaks:latest \
-            git /repo --report-format json --report-path /repo/gitleaks-report.json --exit-code 1
+            git /repo --log-opts="HEAD" --report-format json --report-path /repo/gitleaks-report.json --exit-code 1
 
       - name: Semgrep (SAST)
         id: semgrep
