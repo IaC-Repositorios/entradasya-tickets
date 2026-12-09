@@ -1,0 +1,4 @@
+# musl-dev se instala solo en el stage builder (rust:1-alpine) para compilar binario estático;
+# fijar la versión exacta rompe builds futuros cuando Alpine rota paquetes de seguridad.
+ignored:
+  - DL3018

@@ -8,3 +8,8 @@ tests/
 *.log
 .vscode/
 .idea/
+*.key
+.cosign/cosign.key
+*-report.json
+sbom-*.json
+trivy-*.json

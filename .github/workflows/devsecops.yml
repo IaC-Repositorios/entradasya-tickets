@@ -1,0 +1,265 @@
+name: DevSecOps Pipeline
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+      - demo-fail
+  pull_request:
+    branches:
+      - develop
+      - main
+
+jobs:
+  gate-1-scan-code:
+    name: Gate 1 - Scan Code & Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks (Secret Scanning)
+        id: gitleaks
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            git /repo --report-format json --report-path /repo/gitleaks-report.json --exit-code 1
+
+      - name: Semgrep (SAST)
+        id: semgrep
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            semgrep/semgrep:latest \
+            semgrep scan --config auto --metrics=off --json --output semgrep-report.json --error .
+
+      - name: Trivy Repo (Vulns & Secrets)
+        id: trivy_repo
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/aquasecurity/trivy:latest \
+            fs --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output trivy-repo.json .
+
+      - name: OSV-Scanner (Dependency Lockfiles)
+        id: osv
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/google/osv-scanner:latest \
+            scan source --format json --output-file osv-report.json -r .
+
+      - name: Upload Gate 1 Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-1-reports
+          if-no-files-found: warn
+          path: |
+            gitleaks-report.json
+            semgrep-report.json
+            trivy-repo.json
+            osv-report.json
+
+      - name: Enforce Gate 1
+        if: |
+          steps.gitleaks.outcome == 'failure' ||
+          steps.semgrep.outcome == 'failure' ||
+          steps.trivy_repo.outcome == 'failure' ||
+          steps.osv.outcome == 'failure'
+        run: |
+          echo "Gate 1 detenido por hallazgos críticos de seguridad."
+          exit 1
+
+  gate-2-scan-dockerfile:
+    name: Gate 2 - Scan Dockerfile & Policies
+    needs: [gate-1-scan-code]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Hadolint (Dockerfile Linter)
+        id: hadolint
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/hadolint/hadolint:latest \
+            hadolint --failure-threshold error -f json Dockerfile > hadolint-report.json
+
+      - name: Trivy Config (IaC Misconfigurations)
+        id: trivy_config
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/aquasecurity/trivy:latest \
+            config --severity HIGH,CRITICAL --exit-code 1 --format json --output trivy-config.json .
+
+      - name: Checkov (Policy as Code)
+        id: checkov
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet checkov
+          checkov -f Dockerfile --framework dockerfile --quiet -o json > checkov-report.json
+
+      - name: Upload Gate 2 Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-2-reports
+          if-no-files-found: warn
+          path: |
+            hadolint-report.json
+            trivy-config.json
+            checkov-report.json
+
+      - name: Enforce Gate 2
+        if: |
+          steps.hadolint.outcome == 'failure' ||
+          steps.trivy_config.outcome == 'failure' ||
+          steps.checkov.outcome == 'failure'
+        run: |
+          echo "Gate 2 detenido por hallazgos de Dockerfile / Policy as Code."
+          exit 1
+
+  gate-3-4-build-and-scan-image:
+    name: Gate 3-4 - Build & Scan Image
+    needs: [gate-2-scan-dockerfile]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build Docker Image
+        run: |
+          IMAGE_TAG="${{ secrets.DOCKERHUB_USERNAME }}/entradasya-tickets:sha-${{ github.sha }}"
+          echo "IMAGE_TAG=${IMAGE_TAG}" >> "$GITHUB_ENV"
+          docker build -t "${IMAGE_TAG}" .
+
+      - name: Trivy Image (OS & App CVEs)
+        id: trivy_image
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}:/workspace" \
+            ghcr.io/aquasecurity/trivy:latest \
+            image --severity HIGH,CRITICAL --exit-code 1 --format json --output /workspace/trivy-image.json "${IMAGE_TAG}"
+
+      - name: Grype (Second Opinion CVE Scan)
+        id: grype
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/grype:latest \
+            "${IMAGE_TAG}" --fail-on high -o json > grype-report.json
+
+      - name: Syft (Generate CycloneDX SBOM)
+        id: syft
+        continue-on-error: true
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}:/workspace" \
+            anchore/syft:latest \
+            "${IMAGE_TAG}" -o cyclonedx-json=/workspace/sbom-cyclonedx.json
+
+      - name: Docker Scout Quickview (Informational)
+        continue-on-error: true
+        run: |
+          docker scout quickview "${IMAGE_TAG}" | tee docker-scout-report.txt || true
+
+      - name: Upload Gate 3-4 Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-3-4-reports
+          if-no-files-found: warn
+          path: |
+            trivy-image.json
+            grype-report.json
+            sbom-cyclonedx.json
+            docker-scout-report.txt
+
+      - name: Enforce Gate 3-4
+        if: |
+          steps.trivy_image.outcome == 'failure' ||
+          steps.grype.outcome == 'failure' ||
+          steps.syft.outcome == 'failure'
+        run: |
+          echo "Gate 3-4 detenido por vulnerabilidades HIGH/CRITICAL en la imagen o fallo de SBOM."
+          exit 1
+
+  gate-5-push-and-sign:
+    name: Gate 5 - Push & Sign with Cosign
+    needs: [gate-3-4-build-and-scan-image]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Image
+        run: |
+          IMAGE_BASE="${{ secrets.DOCKERHUB_USERNAME }}/entradasya-tickets"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            BRANCH_TAG="latest"
+          else
+            BRANCH_TAG="develop"
+          fi
+          SHA_TAG="sha-${{ github.sha }}"
+          docker build -t "${IMAGE_BASE}:${BRANCH_TAG}" -t "${IMAGE_BASE}:${SHA_TAG}" .
+          docker push "${IMAGE_BASE}:${BRANCH_TAG}"
+          docker push "${IMAGE_BASE}:${SHA_TAG}"
+          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_BASE}:${SHA_TAG}")
+          echo "IMAGE_DIGEST=${IMAGE_DIGEST}" >> "$GITHUB_ENV"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign Image with Cosign
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "${IMAGE_DIGEST}"
+
+      - name: Verify Image Signature
+        run: |
+          cosign verify --key .cosign/cosign.pub "${IMAGE_DIGEST}" > cosign-verify-report.json
+
+      - name: Upload Cosign Verification Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-5-cosign-verify
+          if-no-files-found: warn
+          path: cosign-verify-report.json
